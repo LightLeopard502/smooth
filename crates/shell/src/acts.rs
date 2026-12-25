@@ -173,6 +173,13 @@ impl App {
                 let gone = self.st.stash.remove(id);
                 self.forget_pictures(gone);
             }
+            Act::StashSkip(id) => self.skip_program(id),
+            // Automatic checks press no keys.
+            Act::Desktop(_) | Act::NewDesktop if self.run.hands_off => {}
+            Act::Desktop(i) => smooth_platform::desktops::go(i),
+            Act::NewDesktop => smooth_platform::desktops::add(),
+            Act::Export => crate::jobs::export(&self.link, self.st.cfg.clone()),
+            Act::Import => crate::jobs::import(&self.link),
             Act::StashClear => {
                 let gone = self.st.stash.clear();
                 self.forget_pictures(gone);

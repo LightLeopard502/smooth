@@ -133,7 +133,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Status | Island::Apps => None,
+        Island::Status | Island::Apps | Island::Desktops => None,
     }
 }
 
@@ -234,6 +234,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
+        Island::Desktops => return desktops(f, st),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -413,6 +414,41 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
     }
 }
 
+/// A number for each virtual desktop, and one more button for a new one.
+fn desktops(f: &mut Flow, st: &State) {
+    /// More would push everything else off the bar.
+    const MOST: usize = 9;
+    let c = f.c;
+    let d = &st.desktops;
+    f.gap(6.0);
+    let n = d.names.len().max(1);
+    // Of many, the ones around the one that is on.
+    let from = d.at.saturating_sub(MOST / 2).min(n.saturating_sub(MOST));
+    for i in from..n.min(from + MOST) {
+        let on = i == d.at;
+        f.add(28.0, |ui, r| {
+            let a = r.center(26.0, 26.0);
+            let number = (i + 1).to_string();
+            let name = d.names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("{} {number}", tr("Desktop")));
+            if on {
+                ui.p.fill(a, 9.0, c.accent.alpha(0.24));
+            }
+            ui.center(&number, a, 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+            let s = ui.spot(a, &name, 9.0, Act::Desktop(i));
+            s.role = Role::Radio(on);
+            s.tip = Some(name);
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+        });
+    }
+    f.add(28.0, |ui, r| {
+        ui.p.icon(g::ADD, r, 11.0, c.dim);
+        let s = ui.spot(r.center(26.0, 26.0), tr("New desktop"), 9.0, Act::NewDesktop);
+        s.tip = Some(tr("New desktop").into());
+        s.alt = Act::Open(What::Menu(Menu::Bar));
+    });
+    f.gap(6.0);
+}
+
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     f.gap(5.0);
@@ -429,7 +465,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
+            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, ["window", "windows"], ["okno", "okna", "okien"], ["ventana", "ventanas"])) };
             let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
@@ -530,8 +566,13 @@ fn pill(f: &mut Flow, st: &State) {
             let n = list.len() as u64;
             let title = match n {
                 1 => a.title.clone(),
-                _ if waits => plural(n, "agent waits for you", "agents wait for you", ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"]),
-                _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
+                _ if waits => plural(
+                    n,
+                    ["agent waits for you", "agents wait for you"],
+                    ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"],
+                    ["agente te espera", "agentes te esperan"],
+                ),
+                _ => plural(n, ["agent at work", "agents at work"], ["agent pracuje", "agenci pracują", "agentów pracuje"], ["agente trabajando", "agentes trabajando"]),
             };
             let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
             f.add(w.clamp(60.0, 230.0), |ui, r| {

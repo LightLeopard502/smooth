@@ -3,6 +3,23 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Unreleased
+
+### New
+
+- Smooth speaks Spanish. It follows the language of Windows, and can be chosen under *Settings → General*. "Dentista mañana a las 15:30"
+  adds an event, "temporizador 10" starts a timer, and more login codes in Spanish messages are found.
+- Virtual desktops have an island: a number for each, a click goes there, and + makes a new one. Switch it on under
+  *Settings → Bar*.
+- What you copied can be forgotten after a day, a week or 30 days, under *Settings → Privacy*. What you keep for good stays.
+- Apps can be left out: right-click something you copied and choose *Never remember*.
+- Settings can be saved to a file and brought to another computer, under *Settings → General*.
+
+### Better
+
+- The list of what you copied is encrypted for your Windows account. The open file of earlier versions is replaced at the first
+  start. Pictures stay ordinary files.
+
 ## 0.4.1
 
 ### Fixed

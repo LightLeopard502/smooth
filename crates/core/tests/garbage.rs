@@ -151,3 +151,11 @@ fn text_fields() {
         let _ = (t.selected(), t.before(b));
     }
 }
+
+#[test]
+fn typed_spanish() {
+    smooth_core::i18n::set_tongue(smooth_core::i18n::Tongue::Spanish);
+    feed(&["Dentista pasado mañana a las 5 de la tarde", "Cena el sábado a las 21:30h", "a las 12 de la noche"], |t| {
+        drop(smooth_core::quickadd::parse(t, smooth_core::date::Date::new(2026, 12, 24)))
+    });
+}

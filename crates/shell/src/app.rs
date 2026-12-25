@@ -14,6 +14,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
+use smooth_core::i18n::Tongue;
 use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -117,7 +118,7 @@ pub struct Services {
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
     pub stats: Sender<Option<bool>>,
-    pub clips: Sender<()>,
+    pub clips: Sender<Vec<String>>,
     pub loader: Loader,
 }
 
@@ -227,7 +228,8 @@ impl App {
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
-        st.stash = store::load(&file("stash.json"));
+        let (stash, reseal) = crate::clips::load(&util::data_dir());
+        st.stash = stash;
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
@@ -255,7 +257,7 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
-            unsaved: Unsaved::default(),
+            unsaved: Unsaved { stash: reseal, ..Default::default() },
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
@@ -304,6 +306,7 @@ impl App {
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
+        os::desktops::watch(a.link.post(Msg::Desktops));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
         a.wallpaper();
@@ -311,6 +314,9 @@ impl App {
         let now = Instant::now();
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
+        }
+        if reseal {
+            a.after(Tick::Save, 500);
         }
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
@@ -501,6 +507,7 @@ impl App {
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
+                self.expire_clips();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -667,7 +674,7 @@ impl App {
             Ev::Shell(code, h) => self.shell(code, h),
             Ev::Clipboard => {
                 if self.st.cfg.feeds.clipboard {
-                    let _ = self.to.clips.send(());
+                    let _ = self.to.clips.send(self.st.cfg.feeds.skip.clone());
                 }
             }
             Ev::Settings(what) => {
@@ -1035,6 +1042,21 @@ impl App {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
             Msg::Picked(p) => self.picked(p),
+            Msg::Desktops(d) => {
+                st.desktops = d;
+                self.dirty |= topic::DESKTOPS;
+            }
+            Msg::Exported(true) => self.say(tr("Settings saved"), ""),
+            Msg::Exported(false) => self.say(tr("That did not work"), ""),
+            Msg::Imported(None) => self.say(tr("That did not work"), tr("There are no settings of Smooth in this file")),
+            Msg::Imported(Some(c)) => {
+                // No way back, no change.
+                if self.st.cfg.save(&file("config.before-import.toml")).is_err() {
+                    return self.say(tr("That did not work"), "");
+                }
+                self.set(|now| *now = *c);
+                self.say(tr("Settings imported"), "");
+            }
         }
     }
 
@@ -1043,10 +1065,11 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
-            Lang::En => false,
-            Lang::Pl => true,
+        smooth_core::i18n::set_tongue(match cfg.general.language {
+            Lang::Auto => sys.tongue,
+            Lang::En => Tongue::English,
+            Lang::Pl => Tongue::Polish,
+            Lang::Es => Tongue::Spanish,
         });
         let dark = match cfg.look.theme {
             Theme::Dark => true,
@@ -1894,7 +1917,7 @@ impl App {
             ok &= store::save(&file("events.json"), &st.own).is_ok();
         }
         if u.stash {
-            ok &= store::save(&file("stash.json"), &st.stash).is_ok();
+            ok &= crate::clips::save(&util::data_dir(), &st.stash);
         }
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();

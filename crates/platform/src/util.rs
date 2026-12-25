@@ -1,4 +1,5 @@
 //! Small helpers shared by the other modules.
+use smooth_core::i18n::Tongue;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::*;
@@ -138,7 +139,8 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
-    pub polish: bool,
+    /// The language of Windows or of the region, if it is one we speak.
+    pub tongue: Tongue,
 }
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -153,7 +155,11 @@ pub fn system_look() -> SystemLook {
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
-            polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
+            tongue: match windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff {
+                0x15 => Tongue::Polish,
+                0x0a => Tongue::Spanish,
+                _ => Tongue::of(&text(&lang)).unwrap_or_default(),
+            },
         }
     }
 }
@@ -269,6 +275,26 @@ pub fn sha256(b: &[u8]) -> String {
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
     sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
 }
+/// Make something readable for this Windows account only.
+pub fn seal(b: &[u8]) -> Option<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::*;
+    crypt(b, |i, o| unsafe { CryptProtectData(i, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, o) })
+}
+pub fn unseal(b: &[u8]) -> Option<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::*;
+    crypt(b, |i, o| unsafe { CryptUnprotectData(i, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, o) })
+}
+fn crypt(b: &[u8], f: impl Fn(*const windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB, *mut windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB) -> Result<()>) -> Option<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB;
+    let i = CRYPT_INTEGER_BLOB { cbData: b.len().try_into().ok()?, pbData: b.as_ptr() as *mut u8 };
+    let mut o = CRYPT_INTEGER_BLOB::default();
+    f(&i, &mut o).ok()?;
+    unsafe {
+        let v = std::slice::from_raw_parts(o.pbData, o.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(o.pbData as _)));
+        Some(v)
+    }
+}
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -357,5 +383,12 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn sealed_and_opened() {
+        let b = super::seal(b"secret").unwrap();
+        assert!(!b.windows(6).any(|w| w == b"secret"));
+        assert_eq!(super::unseal(&b).as_deref(), Some(&b"secret"[..]));
+        assert_eq!(super::unseal(b"secret"), None);
     }
 }

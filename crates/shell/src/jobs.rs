@@ -1,12 +1,13 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
 use smooth_core::color::Color;
+use smooth_core::config::Config;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
 use smooth_core::removal::Remove;
-use smooth_core::stash::{is_shot, Picture, StashKind};
+use smooth_core::stash::{is_shot, skipped, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -65,6 +66,11 @@ pub enum Msg {
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    Desktops(smooth_core::desktops::Desktops),
+    /// The settings are in a file now, or not.
+    Exported(bool),
+    /// Settings from a file; `None` if it holds something else.
+    Imported(Option<Box<Config>>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -122,6 +128,8 @@ impl Loader {
 }
 
 pub struct Copied {
+    /// The program it comes from, or nothing.
+    pub app: String,
     pub kind: StashKind,
     pub picture: Option<Picture>,
     /// A small version of a screenshot, to show at once.
@@ -129,22 +137,31 @@ pub struct Copied {
 }
 
 /// Reads what was copied, when told that something was. Programs may take their time to hand it over,
-/// and a big picture takes a while to save.
-pub fn clips(link: &Link) -> Sender<()> {
-    let (tx, rx) = channel::<()>();
+/// and a big picture takes a while to save. It is told which programs to look away from, so that nothing
+/// of theirs is even read.
+pub fn clips(link: &Link) -> Sender<Vec<String>> {
+    let (tx, rx) = channel::<Vec<String>>();
     let link = link.clone();
     thread("clipboard", move || {
         let mut sequence = 0;
-        while rx.recv().is_ok() {
+        while let Ok(mut skip) = rx.recv() {
             // Of several in a row only the last is still there.
-            while rx.try_recv().is_ok() {}
+            while let Ok(s) = rx.try_recv() {
+                skip = s;
+            }
             // What we copied ourselves is already where it belongs.
             if os::clipboard::owner() == link.host {
                 continue;
             }
             // Asked first: the program may be gone once its picture has been read.
             let from = os::clipboard::owner_program().unwrap_or_default();
-            let plain = |kind| Some(Copied { kind, picture: None, small: None });
+            // Some hand it over through a helper, or do not say who they are.
+            let front = os::util::process_path(os::wins::pid(hwnd(os::wins::foreground()))).unwrap_or_default();
+            if skipped(&skip, &from) || skipped(&skip, &front) {
+                continue;
+            }
+            let app = if from.is_empty() { front } else { from.clone() };
+            let plain = |kind| Some(Copied { app: String::new(), kind, picture: None, small: None });
             let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
@@ -152,7 +169,7 @@ pub fn clips(link: &Link) -> Sender<()> {
                 os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
             });
             if let Some(c) = c {
-                link.send(Msg::Copied(c));
+                link.send(Msg::Copied(Copied { app, ..c }));
             }
         }
     });
@@ -186,6 +203,7 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     };
     let k = (BIG as f32 / p.w.max(p.h) as f32).min(1.0);
     Some(Copied {
+        app: String::new(),
         picture: Some(Picture { w: p.w, h: p.h, bytes: path.metadata().map_or(0, |m| m.len()), shot }),
         small: shot.then(|| p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)),
         kind: StashKind::Image(path.to_string_lossy().into_owned()),
@@ -296,7 +314,7 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    let lang = smooth_core::i18n::tongue().tag();
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
@@ -462,6 +480,25 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
 }
 
 /// Let the user choose a picture for an app.
+pub fn export(link: &Link, c: Config) {
+    let link = link.clone();
+    thread("export", move || {
+        if let Some(p) = crate::pick::settings(true) {
+            link.send(Msg::Exported(c.save(&PathBuf::from(p)).is_ok()));
+        }
+    });
+}
+pub fn import(link: &Link) {
+    let link = link.clone();
+    thread("import", move || {
+        if let Some(p) = crate::pick::settings(false) {
+            // Settings are a few pages at most.
+            let small = std::fs::metadata(&p).is_ok_and(|m| m.len() < 1_000_000);
+            let text = small.then(|| std::fs::read_to_string(&p).ok()).flatten();
+            link.send(Msg::Imported(text.and_then(|t| Config::import(&t)).map(Box::new)));
+        }
+    });
+}
 pub fn choose_icon(link: &Link, id: String) {
     let link = link.clone();
     thread("icon", move || {

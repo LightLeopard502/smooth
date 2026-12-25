@@ -172,6 +172,12 @@ pub enum Act {
     StashPin(u64),
     StashDelete(u64),
     StashClear,
+    /// Remember nothing more from the program this was copied in.
+    StashSkip(u64),
+    Desktop(usize),
+    NewDesktop,
+    Export,
+    Import,
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
@@ -386,6 +392,7 @@ pub struct State {
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
+    pub desktops: smooth_core::desktops::Desktops,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
@@ -467,6 +474,7 @@ impl State {
             own: vec![],
             todos: vec![],
             stash: Default::default(),
+            desktops: Default::default(),
             screen: Default::default(),
             accounts: vec![],
             found: Default::default(),
@@ -618,7 +626,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default() });
         let d = Date::new(2026, 12, 24);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {
