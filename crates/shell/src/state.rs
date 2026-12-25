@@ -172,6 +172,12 @@ pub enum Act {
     StashPin(u64),
     StashDelete(u64),
     StashClear,
+    /// Remember nothing more from the program this was copied in.
+    StashSkip(u64),
+    Desktop(usize),
+    NewDesktop,
+    Export,
+    Import,
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
@@ -386,6 +392,7 @@ pub struct State {
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
+    pub desktops: smooth_core::desktops::Desktops,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
@@ -467,6 +474,7 @@ impl State {
             own: vec![],
             todos: vec![],
             stash: Default::default(),
+            desktops: Default::default(),
             screen: Default::default(),
             accounts: vec![],
             found: Default::default(),

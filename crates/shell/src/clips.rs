@@ -15,9 +15,11 @@ use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
-use smooth_core::stash::{is_shot, Picture, Sort, StashKind};
+use smooth_core::stash::{is_shot, program, skipped, Picture, Sort, Stash, StashKind};
+use smooth_core::store;
 use smooth_platform::image::Pixels;
 use smooth_platform::{apps, clipboard, keys, util, wins};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -60,6 +62,28 @@ const SNIPPING: &str = "Microsoft.ScreenSketch_";
 /// How many large pictures stay in memory while the list is open.
 const LARGE: usize = 12;
 
+/// The list from the last time, and whether it has to be written again: versions before 0.5 kept it in a
+/// file anybody could read. That one goes away as soon as the new one is there.
+pub fn load(dir: &Path) -> (Stash, bool) {
+    let mut s: Stash = store::load_sealed(&dir.join(SEALED), util::unseal);
+    let open = dir.join(OPEN);
+    let old = open.exists();
+    if old {
+        // Pictures there was no room for stay in their folder; that is better than a wrong guess.
+        s.merge(store::load(&open));
+    }
+    (s, old)
+}
+pub fn save(dir: &Path, s: &Stash) -> bool {
+    let ok = store::save_sealed(&dir.join(SEALED), s, util::seal).is_ok();
+    if ok {
+        let _ = std::fs::remove_file(dir.join(OPEN));
+    }
+    ok
+}
+const SEALED: &str = "stash.dat";
+const OPEN: &str = "stash.json";
+
 impl App {
     /// Something was copied somewhere.
     pub fn copied(&mut self, c: Copied) {
@@ -83,7 +107,9 @@ impl App {
             }
         }
         self.keep_as(c.kind, c.picture);
-        let Some(id) = self.st.stash.items.first().map(|i| i.id) else { return };
+        let Some(first) = self.st.stash.items.first_mut() else { return };
+        first.app = c.app;
+        let id = first.id;
         if editing {
             self.sketch = Some(id);
         } else if let Some(p) = c.small.filter(|_| shot) {
@@ -96,6 +122,24 @@ impl App {
     fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
         let gone = self.st.stash.push(k, util::now(), p);
         self.forget_pictures(gone);
+    }
+    /// Let go of what is older than the settings say. Once a minute and not at the click, which may have been a wrong one.
+    pub fn expire_clips(&mut self) {
+        let Some(days) = self.st.cfg.feeds.hold.days() else { return };
+        if let Some(gone) = self.st.stash.expire(util::now() - days * 86_400) {
+            self.forget_pictures(gone);
+        }
+    }
+    /// Remember nothing more from the program this was copied in.
+    pub fn skip_program(&mut self, id: u64) {
+        let Some(p) = self.st.stash.get(id).map(|i| program(&i.app)).filter(|p| !p.is_empty()) else { return };
+        let gone = self.st.stash.remove(id);
+        self.forget_pictures(gone);
+        self.set(|c| {
+            if !skipped(&c.feeds.skip, &p) {
+                c.feeds.skip.push(p);
+            }
+        });
     }
     /// The list has changed, and these pictures are no longer in it.
     pub fn forget_pictures(&mut self, gone: Vec<String>) {
@@ -490,5 +534,28 @@ impl App {
             }
         }
         self.aside();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn an_open_list_gets_sealed() {
+        let dir = std::env::temp_dir().join(format!("smooth-clips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut old = Stash::default();
+        old.push(StashKind::Text("my secret".into()), 10, None);
+        store::save(&dir.join(OPEN), &old).unwrap();
+        let (s, again) = load(&dir);
+        assert!(again && s.items.len() == 1);
+        // It is only let go once the new one is there.
+        assert!(dir.join(OPEN).exists());
+        assert!(save(&dir, &s));
+        assert!(!dir.join(OPEN).exists());
+        assert!(!std::fs::read(dir.join(SEALED)).unwrap().windows(6).any(|w| w == b"secret"));
+        let (s, again) = load(&dir);
+        assert!(!again && s.items[0].line() == "my secret");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

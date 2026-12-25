@@ -55,6 +55,19 @@ pub struct StashItem {
     pub kind: StashKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// The program it was copied in, if that is known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app: String,
+}
+
+/// The name of a program without its folder, which may change with every version.
+pub fn program(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase()
+}
+/// Is this one of the programs nothing is remembered from?
+pub fn skipped(list: &[String], path: &str) -> bool {
+    let p = program(path);
+    !p.is_empty() && list.iter().any(|x| x.to_lowercase() == p)
 }
 
 /// A part of the list.
@@ -198,7 +211,7 @@ impl Stash {
             Some(i) => self.items.remove(i),
             None => {
                 self.next += 1;
-                StashItem { id: self.next, at, pinned: false, kind, picture: None }
+                StashItem { id: self.next, at, pinned: false, kind, picture: None, app: String::new() }
             }
         };
         new.at = at;
@@ -229,6 +242,34 @@ impl Stash {
         let (gone, keep) = std::mem::take(&mut self.items).into_iter().partition(|i| i.id == id);
         self.items = keep;
         images(&gone)
+    }
+    /// Let go of what was copied before `oldest`; pinned things stay. `None` when there was nothing to do.
+    pub fn expire(&mut self, oldest: i64) -> Option<Vec<String>> {
+        if self.items.iter().all(|i| i.pinned || i.at >= oldest) {
+            return None;
+        }
+        let (keep, gone) = std::mem::take(&mut self.items).into_iter().partition(|i| i.pinned || i.at >= oldest);
+        self.items = keep;
+        Some(images(&gone))
+    }
+    /// Takes in another list. Returns image files there was no room for.
+    pub fn merge(&mut self, other: Stash) -> Vec<String> {
+        for i in other.items {
+            match self.items.iter_mut().find(|x| x.kind == i.kind) {
+                Some(x) => {
+                    x.at = x.at.max(i.at);
+                    x.pinned |= i.pinned;
+                }
+                None => {
+                    self.next += 1;
+                    self.items.push(StashItem { id: self.next, ..i });
+                }
+            }
+        }
+        self.items.sort_by_key(|i| std::cmp::Reverse(i.at));
+        let mut gone = self.trim(true);
+        gone.extend(self.trim(false));
+        gone
     }
     /// Pinned things survive.
     pub fn clear(&mut self) -> Vec<String> {
@@ -353,7 +394,7 @@ mod tests {
     }
     #[test]
     fn knows_what_it_is() {
-        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None };
+        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None, app: String::new() };
         assert_eq!(of(text(" https://a.example/x \n")).link(), Some("https://a.example/x"));
         assert_eq!(of(text("see https://a.example/x")).link(), None);
         assert!(of(text("#7aa2f7")).color().is_some() && of(text("#7aa2f")).color().is_none() && of(text("#general")).color().is_none());
@@ -381,5 +422,42 @@ mod tests {
         let s: Stash = serde_json::from_str(r#"{"items":[{"id":7,"at":5,"pinned":true,"kind":{"Image":"x.png"}}],"next":7}"#).unwrap();
         assert_eq!((s.items[0].picture, s.items[0].pinned), (None, true));
         assert!(!serde_json::to_string(&s).unwrap().contains("picture"));
+    }
+    #[test]
+    fn old_things_go() {
+        let t = |s: &str| StashKind::Text(s.into());
+        let mut s = Stash::default();
+        s.push(t("kept"), 10, None);
+        s.items[0].pinned = true;
+        s.push(StashKind::Image("a.png".into()), 20, None);
+        s.push(t("old"), 30, None);
+        s.push(t("new"), 40, None);
+        assert_eq!(s.expire(20), None);
+        assert_eq!(s.expire(40), Some(vec!["a.png".to_string()]));
+        assert_eq!(s.items.iter().map(StashItem::line).collect::<Vec<_>>(), ["new", "kept"]);
+        assert_eq!(s.expire(40), None);
+    }
+    #[test]
+    fn two_lists_become_one() {
+        let t = |s: &str| StashKind::Text(s.into());
+        let (mut a, mut b) = (Stash::default(), Stash::default());
+        a.push(t("one"), 10, None);
+        a.push(t("two"), 30, None);
+        b.push(t("three"), 20, None);
+        b.push(t("one"), 40, None);
+        b.items[0].pinned = true;
+        assert!(a.merge(b).is_empty());
+        assert_eq!(a.items.iter().map(StashItem::line).collect::<Vec<_>>(), ["one", "two", "three"]);
+        assert!(a.items[0].pinned);
+        let mut ids: Vec<u64> = a.items.iter().map(|i| i.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 3);
+    }
+    #[test]
+    fn programs_without_a_memory() {
+        let list = ["KeePass.exe".to_string()];
+        assert!(skipped(&list, r"C:\Tools\keepass.EXE"));
+        assert!(!skipped(&list, r"C:\keepass.exe\other.exe") && !skipped(&list, "") && !skipped(&["".into()], ""));
     }
 }

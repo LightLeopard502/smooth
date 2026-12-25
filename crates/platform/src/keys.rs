@@ -226,8 +226,12 @@ fn mask_key() {
     }
 }
 
+/// A key of ours, which the hook lets through.
+pub(crate) fn flagged(v: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } } }
+}
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
-    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
+    flagged(v, if up { KEYEVENTF_KEYUP } else { Default::default() })
 }
 /// Press Ctrl+V for the user.
 pub fn paste() {

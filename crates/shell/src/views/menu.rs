@@ -133,6 +133,9 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             if v.last().is_some_and(|l| l.is_some()) {
                 v.push(None);
             }
+            if !x.app.is_empty() {
+                v.push(i(g::HIDE, &tr("Never remember {}").replace("{}", &st.app_name(&x.app)), Act::StashSkip(*id)));
+            }
             v.push(bad(g::DELETE, tr("Delete"), Act::StashDelete(*id)));
             v
         }

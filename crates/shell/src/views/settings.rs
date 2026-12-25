@@ -180,6 +180,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Desktops => tr("Desktops"),
     }
 }
 
@@ -198,6 +199,9 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides everything and lets go of the keyboard while a game is full screen"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            l.section(tr("Another computer"));
+            l.button(tr("Export settings"), tr("The file also holds the private addresses of your calendars"), tr("Save…"), Act::Export);
+            l.button(tr("Import settings"), tr("They replace the ones here, of which a copy is kept"), tr("Choose…"), Act::Import);
         }
         Page::Look => {
             l.section(tr("Glass"));
@@ -425,6 +429,19 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
+            if cfg.feeds.clipboard {
+                let days = |n| plural(n, ["day", "days"], ["dzień", "dni", "dni"], ["día", "días"]);
+                l.pick(
+                    tr("Forget it after"),
+                    tr("What you keep for good stays"),
+                    picks!(cfg.feeds.hold, feeds.hold; tr("Never") => Hold::Forever, &days(1) => Hold::Day, &days(7) => Hold::Week, &days(30) => Hold::Month),
+                );
+                for p in &cfg.feeds.skip {
+                    let k = p.clone();
+                    l.button(&smooth_platform::util::file_stem(p), tr("Nothing is remembered from this app"), tr("Remove"), Act::Set(Rc::new(move |c| c.feeds.skip.retain(|x| *x != k))));
+                }
+                l.note(tr("The list is encrypted for your Windows account. Pictures stay ordinary files, so that you can drag them out. To leave out an app, right-click something you copied in it."));
+            }
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));

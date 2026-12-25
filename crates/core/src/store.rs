@@ -5,30 +5,33 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-/// The text of a file, or `None` if there is no such file. What the program cannot read it would
-/// replace with the next save, so a file that is busy is tried again, and one that is not proper
-/// text is copied to `.bad` first.
-pub fn read(path: &Path) -> Option<String> {
+/// What is in a file, or `None` if there is no such file. What the program cannot read it would
+/// replace with the next save, so a file that is busy is tried again.
+pub fn read_bytes(path: &Path) -> Option<Vec<u8>> {
     for wait in [0, 50, 150, 400, 900] {
         std::thread::sleep(std::time::Duration::from_millis(wait));
         match std::fs::read(path) {
-            Ok(b) => {
-                if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
-                    // What Notepad calls Unicode.
-                    return Some(String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()));
-                }
-                let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&b);
-                if std::str::from_utf8(b).is_err() {
-                    let _ = std::fs::copy(path, path.with_extension("bad"));
-                }
-                return Some(String::from_utf8_lossy(b).into_owned());
-            }
+            Ok(b) => return Some(b),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
             Err(_) => {}
         }
     }
     let _ = std::fs::rename(path, path.with_extension("bad"));
     None
+}
+
+/// The text of a file. One that is not proper text is copied to `.bad` first.
+pub fn read(path: &Path) -> Option<String> {
+    let b = read_bytes(path)?;
+    if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
+        // What Notepad calls Unicode.
+        return Some(String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()));
+    }
+    let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&b);
+    if std::str::from_utf8(b).is_err() {
+        let _ = std::fs::copy(path, path.with_extension("bad"));
+    }
+    Some(String::from_utf8_lossy(b).into_owned())
 }
 
 /// Reads a file, or gives the default. A file that makes no sense is kept as `.bad`.
@@ -42,6 +45,20 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     write_atomic(path, serde_json::to_string_pretty(value)?.as_bytes())
+}
+
+/// Reads a file that only this account can read. One that cannot be opened is kept as `.bad`.
+pub fn load_sealed<T: DeserializeOwned + Default>(path: &Path, open: impl Fn(&[u8]) -> Option<Vec<u8>>) -> T {
+    let Some(b) = read_bytes(path) else { return T::default() };
+    open(&b).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| {
+        let _ = std::fs::rename(path, path.with_extension("bad"));
+        T::default()
+    })
+}
+/// Without a seal nothing is written at all: better not kept than open to everybody.
+pub fn save_sealed<T: Serialize>(path: &Path, value: &T, seal: impl Fn(&[u8]) -> Option<Vec<u8>>) -> std::io::Result<()> {
+    let b = seal(&serde_json::to_vec(value)?).ok_or_else(|| std::io::Error::other("not sealed"))?;
+    write_atomic(path, &b)
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -133,6 +150,21 @@ mod tests {
         assert_eq!(load::<Vec<Todo>>(&p).len(), 1);
         let _ = std::fs::remove_file(&p);
         let _ = std::fs::remove_file(p.with_extension("bad"));
+    }
+    #[test]
+    fn sealed_files() {
+        let p = std::env::temp_dir().join(format!("smooth-sealed-{}.dat", std::process::id()));
+        let bad = p.with_extension("bad");
+        let flip = |b: &[u8]| Some(b.iter().map(|b| b ^ 0x5a).collect::<Vec<u8>>());
+        save_sealed(&p, &vec!["secret".to_string()], flip).unwrap();
+        assert!(!String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains("secret"));
+        assert_eq!(load_sealed::<Vec<String>>(&p, flip), ["secret"]);
+        // What could not be sealed leaves the old file alone.
+        assert!(save_sealed(&p, &vec!["open".to_string()], |_| None).is_err());
+        assert_eq!(load_sealed::<Vec<String>>(&p, flip), ["secret"]);
+        // From another account: kept, but empty.
+        assert!(load_sealed::<Vec<String>>(&p, |_| None).is_empty() && bad.exists() && !p.exists());
+        let _ = std::fs::remove_file(&bad);
     }
     #[test]
     fn reads_what_editors_write() {

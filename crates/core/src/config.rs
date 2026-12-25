@@ -47,6 +47,20 @@ choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Lang { Auto, En, Pl, Es });
+choice!(
+    /// How long what was copied is remembered.
+    Hold { Forever, Day, Week, Month }
+);
+impl Hold {
+    pub fn days(self) -> Option<i64> {
+        match self {
+            Hold::Forever => None,
+            Hold::Day => Some(1),
+            Hold::Week => Some(7),
+            Hold::Month => Some(30),
+        }
+    }
+}
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -95,11 +109,12 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    Desktops,
 }
 
 impl Island {
     pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper];
+        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Desktops];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -229,6 +244,9 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    pub hold: Hold,
+    /// Programs nothing is remembered from: names of files, without a folder.
+    pub skip: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -325,7 +343,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: true, hold: Hold::Forever, skip: vec![] }
     }
 }
 
@@ -377,6 +395,18 @@ impl Config {
         };
         c.repair();
         c
+    }
+    /// Settings from another computer; `None` for a file that holds something else.
+    pub fn import(text: &str) -> Option<Config> {
+        let t = text.trim_start_matches('\u{feff}').parse::<toml::Table>().ok()?;
+        let ours = toml::Table::try_from(Config::default()).ok()?;
+        if !t.iter().any(|(k, v)| v.is_table() && ours.contains_key(k)) {
+            return None;
+        }
+        let mut c = Config::parse(&t.to_string());
+        // Whoever has settings has been here before.
+        c.general.welcomed = true;
+        Some(c)
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
@@ -440,6 +470,18 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn settings_travel() {
+        let mut c = Config::default();
+        c.general.name = "Ola".into();
+        c.general.welcomed = true;
+        c.feeds.hold = Hold::Week;
+        c.bar.order.push(Island::Desktops);
+        assert_eq!(Config::import(&format!("\u{feff}{}", toml::to_string_pretty(&c).unwrap())), Some(c));
+        for x in ["", "hello", "[package]\nname = \"x\"\n", "look = 5"] {
+            assert_eq!(Config::import(x), None, "{x}");
+        }
     }
     #[test]
     fn values_are_clamped() {
