@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Unreleased
+
+### New
+
+- Smooth speaks Spanish. It follows the language of Windows, and can be chosen under *Settings → General*. "Dentista mañana a las 15:30"
+  adds an event, "temporizador 10" starts a timer, and more login codes in Spanish messages are found.
+
 ## 0.4.1
 
 ### Fixed
